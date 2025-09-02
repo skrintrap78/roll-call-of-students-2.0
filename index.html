@@ -1,0 +1,214 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Учёт посещаемости</title>
+  <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+  <style>
+    :root { --primary:#1976d2; --primary-dark:#0d47a1; --ok:#4caf50; --bad:#f44336; }
+    * { box-sizing: border-box; }
+    body { font-family: system-ui, Arial, sans-serif; margin: 16px; background:#f5f7fb; color:#111; }
+    h1 { text-align:center; margin: 8px 0 16px; }
+    nav { display:flex; flex-wrap:wrap; gap:8px; justify-content:center; margin-bottom:16px; }
+    nav button { padding:10px 14px; border:none; border-radius:10px; background:var(--primary); color:#fff; cursor:pointer; }
+    nav button.active { background:var(--primary-dark); }
+    .hidden { display:none; }
+
+    .bar { display:flex; flex-wrap:wrap; gap:8px; align-items:center; justify-content:center; margin-bottom:10px; }
+    .bar button { padding:8px 12px; border:none; border-radius:8px; cursor:pointer; background:#fff; box-shadow:0 1px 2px rgba(0,0,0,.06); }
+    .bar button.primary { background: var(--primary); color:#fff; }
+
+    table { width:100%; border-collapse:collapse; background:#fff; border-radius:10px; overflow:hidden; box-shadow:0 1px 3px rgba(0,0,0,.07); }
+    th, td { border:1px solid #e7e7e7; padding:10px; text-align:center; }
+    th { background:#f0f4ff; font-weight:600; }
+    tr.present { background:#c8e6c9; }
+    tr.absent { background:#ffcdd2; }
+    .muted { color:#666; }
+
+    /* Manage (Коррекция) */
+    .handle { cursor:grab; user-select:none; }
+    tr.dragging { opacity:.55; }
+    .grid { display:grid; gap:10px; }
+    .card { background:#fff; border-radius:12px; padding:12px; box-shadow:0 1px 3px rgba(0,0,0,.07); }
+    .row { display:flex; gap:8px; }
+    input[type="text"], input[type="number"] { width:100%; padding:8px; border:1px solid #d8d8d8; border-radius:8px; }
+    .small { font-size: 13px; }
+    .iconbtn { padding:6px 10px; border-radius:8px; border:1px solid #e1e1e1; background:#fff; }
+    canvas { margin-top:16px; background:#fff; border-radius:12px; padding:10px; }
+    @media (max-width:640px){ th, td { padding:8px; font-size:14px; } }
+  </style>
+</head>
+<body>
+  <h1>Учёт посещаемости</h1>
+  <nav>
+    <button id="tab-att" class="active" onclick="showTab('att')">Посещаемость</button>
+    <button id="tab-list" onclick="showTab('list')">Список</button>
+    <button id="tab-hist" onclick="showTab('hist')">История</button>
+    <button id="tab-manage" onclick="showTab('manage')">Коррекция</button>
+  </nav>
+
+  <!-- Посещаемость -->
+  <section id="att">
+    <div class="bar">
+      <button class="primary" onclick="markAllPresent()">Все пришли</button>
+      <button onclick="resetDay()">Обнулить день</button>
+      <button onclick="saveDay()">Зафиксировать день</button>
+    </div>
+    <table>
+      <thead>
+        <tr><th>№</th><th>Имя</th><th>Пришёл</th></tr>
+      </thead>
+      <tbody id="att-body"></tbody>
+    </table>
+  </section>
+
+  <!-- Список (только просмотр очередности с номерами) -->
+  <section id="list" class="hidden">
+    <div class="card small">Просто просмотр текущего порядка. Номера формируются автоматически по позиции.</div>
+    <table>
+      <thead><tr><th>№</th><th>Имя</th></tr></thead>
+      <tbody id="list-body"></tbody>
+    </table>
+  </section>
+
+  <!-- История -->
+  <section id="hist" class="hidden">
+    <div class="bar">
+      <button onclick="clearHistory()">Очистить всю историю</button>
+    </div>
+    <div id="hist-wrap" class="grid"></div>
+    <canvas id="chart"></canvas>
+  </section>
+
+  <!-- Коррекция -->
+  <section id="manage" class="hidden">
+    <div class="grid">
+      <div class="card">
+        <div class="row">
+          <input id="newName" type="text" placeholder="Имя студента" />
+          <button class="primary" onclick="addStudent()">Добавить</button>
+        </div>
+        <div class="small muted" style="margin-top:6px">На компьютере перетаскивай строки за «≡». На телефоне используй стрелки ▲▼.</div>
+      </div>
+      <div class="card">
+        <table>
+          <thead><tr><th>#</th><th>≡</th><th>Имя</th><th>Действия</th></tr></thead>
+          <tbody id="manage-body"></tbody>
+        </table>
+      </div>
+    </div>
+  </section>
+
+  <script>
+    let students = JSON.parse(localStorage.getItem('students')) || [];
+    let history = JSON.parse(localStorage.getItem('attendanceHistory')) || [];
+
+    let chart;
+
+    function showTab(key){
+      ['att','list','hist','manage'].forEach(k=>{
+        document.getElementById(k).classList.toggle('hidden', k!==key);
+        document.getElementById('tab-'+k).classList.toggle('active', k===key);
+      });
+      if(key==='att') renderAttendance();
+      if(key==='list') renderList();
+      if(key==='hist'){ renderHistory(); renderChart(); }
+      if(key==='manage') renderManage();
+    }
+
+    function persist(){ localStorage.setItem('students', JSON.stringify(students)); }
+
+    function renderAttendance(){
+      const tb = document.getElementById('att-body');
+      tb.innerHTML = '';
+      students.forEach((s, i)=>{
+        const tr = document.createElement('tr');
+        tr.className = s.present===true?'present':'absent';
+        tr.innerHTML = `<td>${i+1}</td><td>${s.name}</td><td><input type='checkbox' ${s.present?'checked':''} onchange='togglePresent(${i},this.checked)'></td>`;
+        tb.appendChild(tr);
+      });
+    }
+
+    function togglePresent(i,val){ students[i].present=!!val; persist(); renderAttendance(); }
+    function markAllPresent(){ students.forEach(s=>s.present=true); persist(); renderAttendance(); }
+    function resetDay(){ students.forEach(s=>s.present=null); persist(); renderAttendance(); }
+
+    function saveDay(){
+      const d = new Date().toLocaleDateString();
+      history.push({ date:d, data: students.map((s,i)=>({ idx:i+1, name:s.name, present:s.present===true })) });
+      localStorage.setItem('attendanceHistory', JSON.stringify(history));
+      alert('День зафиксирован!');
+      renderHistory(); renderChart();
+    }
+
+    function renderList(){
+      const tb=document.getElementById('list-body'); tb.innerHTML='';
+      students.forEach((s,i)=>{ const tr=document.createElement('tr'); tr.innerHTML=`<td>${i+1}</td><td>${s.name}</td>`; tb.appendChild(tr); });
+    }
+
+    function renderHistory(){
+      const wrap=document.getElementById('hist-wrap'); wrap.innerHTML='';
+      history.slice().reverse().forEach((day,i)=>{
+        const card=document.createElement('div'); card.className='card';
+        const title=document.createElement('div');
+        const presentCount = day.data.filter(x=>x.present).length;
+        const absentCount = day.data.length - presentCount;
+        title.innerHTML=`<strong>${day.date}</strong> — пришли: ${presentCount}, отсутствовали: ${absentCount}`;
+        const btn = document.createElement('button'); btn.textContent='Удалить этот день'; btn.onclick=()=>{ history.splice(history.length-1-i,1); localStorage.setItem('attendanceHistory', JSON.stringify(history)); renderHistory(); renderChart(); };
+        const list=document.createElement('ul'); list.className='small'; list.style.margin='6px 0 0';
+        day.data.forEach(s=>{ const li=document.createElement('li'); li.textContent=`${s.idx}. ${s.name} — ${s.present?'✔':'❌'}`; li.style.color=s.present?'green':'red'; list.appendChild(li); });
+        card.appendChild(title); card.appendChild(btn); card.appendChild(list); wrap.appendChild(card);
+      });
+    }
+
+    function clearHistory(){ if(confirm('Удалить всю историю?')){ history=[]; localStorage.setItem('attendanceHistory', JSON.stringify(history)); renderHistory(); renderChart(); } }
+
+    function renderChart(){
+      const ctx=document.getElementById('chart').getContext('2d');
+      const labels = students.map(s=>s.name);
+      const presentData = students.map(s=>history.reduce((sum,h)=>sum + (h.data.find(d=>d.name===s.name)?.present?1:0),0));
+      const absentData = students.map(s=>history.reduce((sum,h)=>sum + (h.data.find(d=>d.name===s.name)?.present===false?1:0),0));
+      if(chart) chart.destroy();
+      chart=new Chart(ctx,{
+        type:'bar',
+        data:{ labels:labels, datasets:[
+          { label:'Пришли', data:presentData, backgroundColor:'green' },
+          { label:'Отсутствовали', data:absentData, backgroundColor:'red' }
+        ]},
+        options:{ responsive:true, plugins:{ legend:{ position:'top' } }, scales:{ y:{ beginAtZero:true } } }
+      });
+    }
+
+    // ====== КОРРЕКЦИЯ
+    function renderManage(){
+      const tb=document.getElementById('manage-body'); tb.innerHTML='';
+      students.forEach((s,i)=>{
+        const tr=document.createElement('tr'); tr.draggable=true; tr.dataset.index=i;
+        tr.innerHTML=`<td>${i+1}</td><td class='handle'>≡</td><td><input type='text' value='${s.name}' onchange='renameStudent(${i},this.value)'></td>
+        <td><button class='iconbtn' onclick='moveUp(${i})'>▲</button><button class='iconbtn' onclick='moveDown(${i})'>▼</button><button class='iconbtn' onclick='removeStudent(${i})'>🗑️</button></td>`;
+        tb.appendChild(tr);
+      });
+      tb.addEventListener('dragstart',onDragStart);
+      tb.addEventListener('dragover',onDragOver);
+      tb.addEventListener('drop',onDrop);
+      tb.addEventListener('dragend',onDragEnd);
+    }
+
+    function onDragStart(e){ const tr=e.target.closest('tr'); if(!tr) return; tr.classList.add('dragging'); e.dataTransfer.effectAllowed='move'; e.dataTransfer.setData('text/plain', tr.dataset.index); }
+    function onDragOver(e){ e.preventDefault(); const tr=e.target.closest('tr'); if(tr) tr.parentNode.insertBefore(document.querySelector('.dragging'),tr.nextSibling); }
+    function onDrop(e){ e.preventDefault(); }
+    function onDragEnd(){ const dragging=document.querySelector('.dragging'); if(!dragging) return; dragging.classList.remove('dragging'); const rows=Array.from(document.querySelectorAll('#manage-body tr')); students=rows.map(r=>students[Number(r.dataset.index)]); persist(); rerenderAll(); }
+
+    function moveUp(i){ if(i<=0) return; [students[i-1],students[i]]=[students[i],students[i-1]]; persist(); rerenderAll(); }
+    function moveDown(i){ if(i>=students.length-1) return; [students[i+1],students[i]]=[students[i],students[i+1]]; persist(); rerenderAll(); }
+    function renameStudent(i,val){ students[i].name=val.trim(); persist(); renderAttendance(); renderList(); renderChart(); }
+    function addStudent(){ const n=document.getElementById('newName'); const name=n.value.trim(); if(!name) return; students.push({name,present:null}); n.value=''; persist(); rerenderAll(); }
+    function removeStudent(i){ if(!confirm('Удалить студента?')) return; students.splice(i,1); persist(); rerenderAll(); }
+    function rerenderAll(){ renderManage(); renderAttendance(); renderList(); renderChart(); }
+
+    if(!Array.isArray(students)) students=[];
+    showTab('att');
+  </script>
+</body>
+</html>
